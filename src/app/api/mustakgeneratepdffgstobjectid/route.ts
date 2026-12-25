@@ -3,6 +3,9 @@ import fs from 'fs';
 import path from 'path';
 import { NextResponse } from 'next/server';
 import clientPromise from '@/lib/mongodb';
+import { activeBill } from '@/lib/bill-records';
+import { billSessionRequired } from '@/lib/bill-session';
+import type { NextRequest } from 'next/server';
 import { MongoClient, ServerApiVersion, ObjectId } from 'mongodb'; // Imported ObjectId
 import puppeteer, { Page } from 'puppeteer';
 
@@ -599,7 +602,9 @@ async function waitForImagesLoad(page: Page, timeoutMs = 6000): Promise<void> {
 /* ---------- ROUTE HANDLER ---------- */
 
 // Updated GET function to accept Request to access search params
-export async function GET(request: Request): Promise<NextResponse> {
+export async function GET(request: NextRequest): Promise<NextResponse> {
+  const denied = billSessionRequired(request);
+  if (denied) return denied;
   try {
     // 1. Parse the URL to look for query parameters (e.g. ?id=...)
     const { searchParams } = new URL(request.url);
@@ -616,10 +621,10 @@ export async function GET(request: Request): Promise<NextResponse> {
         if (!ObjectId.isValid(id)) {
              return NextResponse.json({ message: 'Invalid Invoice ID provided' }, { status: 400 });
         }
-        invoice = await collection.findOne({ _id: new ObjectId(id) });
+        invoice = await collection.findOne({ ...activeBill, _id: new ObjectId(id) });
     } else {
         // 2b. If NO ID is provided, fallback to the original behavior (get the most recent one)
-        const latest = await collection.find({}).sort({ createdAt: -1 }).limit(1).toArray();
+        const latest = await collection.find(activeBill).sort({ createdAt: -1 }).limit(1).toArray();
         invoice = latest.length > 0 ? latest[0] : null;
     }
 

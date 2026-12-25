@@ -14,11 +14,17 @@ Both `/mustak` and `/mushahid` provide:
 - `/gst`: taxable line amounts with the implemented fixed 18% GST calculation, split into 9% CGST and 9% SGST.
 - `/quotation`: quantities and quoted rates, prefilling editable items from the issuer's JSON defaults in `default_data/`.
 - `/quotationdiscountrate`: original and discounted unit prices, prefilling editable items from the issuer's discount defaults JSON. `discountRate` means discounted price, not percentage.
-- `/proformainvoice`: saves through the standard invoice API and uses a separate proforma PDF template.
+- `/proformainvoice`: shares the invoice collection and uses a separate proforma PDF template.
 
 Forms collect a date, client name and address, at least one of email or mobile, optional GSTIN and notes, and line items. Browser dates are converted from `YYYY-MM-DD` to `DD/MM/YYYY` for storage. Invoice amounts use Indian currency formatting and amount-in-words conversion with lakh, crore, and paise.
 
 Responsive navigation offers both issuer menus. Verification and payment pages omit the normal navbar and footer.
+
+## Managing saved bills
+
+After signing in, use **Saved bills** on any of the ten bill forms. Select a bill to load its saved client details and items. **Save changes** updates the same bill number, and **Save & Generate PDF** also downloads its PDF. The **PDF** button in the sidebar downloads the saved version directly. Use **New bill** to start a fresh form or **Load older bills** to continue through the history.
+
+Confirm **Delete** to remove a bill from history, verification, PDF generation, and applicable earnings totals. MongoDB retains the record marked as deleted and its number stays reserved. Older invoice records have no template marker and appear as **Legacy invoice** on both invoice pages. The page you use determines the PDF template for those records.
 
 ## Editing default quotation products
 
@@ -49,7 +55,7 @@ All ten document forms support these controls for both `/mustak` and `/mushahid`
 - **Move with buttons or keyboard:** use the up/down buttons, including on mobile. A focused grip also supports the Up/Down arrow keys. Boundary move buttons are disabled.
 - **Add or remove:** the bottom Add Item button appends a row; the trash button removes one. The last remaining row cannot be deleted through the UI.
 
-Row numbers update automatically, and submitted items retain the selected order. Reordering preserves descriptions, HSN, quantities, prices, line amounts, and GST values. Inserting a blank row leaves totals unchanged; deleting a populated row updates them. Form edits do not alter the JSON defaults or earlier saved records.
+Row numbers update automatically, and submitted items retain the selected order. Reordering preserves descriptions, HSN, quantities, prices, line amounts, and GST values. Inserting a blank row leaves totals unchanged; deleting a populated row updates them. Saving an opened bill updates its stored items. Quotation defaults come from the JSON files.
 
 The shared implementation is [useDocumentItems.ts](src/components/useDocumentItems.ts) and [DocumentItemActions.tsx](src/components/DocumentItemActions.tsx), used by all four item-editor components. Invoice/proforma callbacks and GST totals are stabilized to avoid repeated parent updates when rendering.
 
@@ -61,9 +67,9 @@ The shared implementation is [useDocumentItems.ts](src/components/useDocumentIte
 4. The page calls the corresponding PDF endpoint. Puppeteer renders its HTML template into an A4 PDF.
 5. The browser downloads the PDF. Toast messages report progress and failures.
 
-Saving and PDF generation are separate operations. A PDF failure can occur after the record has been saved; repeating the full submission can create another record.
+Saving and PDF generation are separate operations. After a PDF failure, the saved record stays selected so you can retry from the sidebar.
 
-Most PDF endpoints select the latest record by `createdAt`, rather than using the ID returned by saving. Concurrent submissions can therefore download another submission's document. The Mustak GST endpoint `/api/mustakgeneratepdffgstobjectid?id=<MongoDBObjectId>` supports selecting a specific record; without an ID it uses the latest record.
+The form and the sidebar send the saved MongoDB ID to the issuer's PDF endpoint. Signed-in callers may still omit the ID to render the latest active bill for that endpoint.
 
 PDF templates contain issuer details, document content, and verification/payment elements. Template markup and styles live inside API route files, separately from React forms and global CSS.
 
@@ -119,11 +125,13 @@ Create `.env.local` in the repository root:
 
 ```dotenv
 MONGODB_URI=mongodb://127.0.0.1:27017/mk3
+MK3_PASSWORD=<choose-a-strong-shared-password>
 WEBSITE_DEPLOYEMENT=http://localhost:3000
 NEXT_PUBLIC_SITE_URL=http://localhost:3000
 ```
 
 - `MONGODB_URI` is required. The connection module throws when it is absent. Routes explicitly select database `mk3`.
+- Set `MK3_PASSWORD` locally and in the deployment's server environment. The shared password signs users in for eight hours and protects history, saving, and PDF generation. Existing users sign in again after deployment. Use a strong password unique to this application.
 - `WEBSITE_DEPLOYEMENT` is the existing variable spelling. Save APIs use it for stored verification QR URLs; preserve the spelling until all consumers are migrated.
 - PDF routes resolve the base URL in this order: `NEXT_PUBLIC_SITE_URL`, `NEXT_PUBLIC_BASE_URL`, `SITE_URL`, `WEBSITE_DEPLOYEMENT`, normalized `VERCEL_URL`, then a route-specific fallback. Most fall back to localhost; the Mushahid proforma route has a hardcoded hosted-site fallback.
 - Set URL variables consistently, including the protocol. Production should use the intended public HTTPS origin. Previously stored QR images may retain their original URLs.
@@ -133,7 +141,7 @@ NEXT_PUBLIC_SITE_URL=http://localhost:3000
 npm run dev
 ```
 
-Open `http://localhost:3000`. The UI password gate uses the shared password defined in `src/components/PasswordProtection.tsx`; obtain access details from the maintainer.
+Open `http://localhost:3000` and sign in with the configured password.
 
 ## Development and validation
 
@@ -162,24 +170,24 @@ Database `mk3` contains these collections:
 
 Common fields include `invoiceNumber`, `issuer`, `documentType`, client details, `date`, `items`, a QR data URL in `qrCode`, and `createdAt`. Invoices store `totalAmount` and `amountInWords`; GST records also store taxable totals, CGST, SGST, and after-tax totals. Quotations primarily store item quantities and rates. Save handlers do not persist PDFs or a `pdfLink`.
 
-Numbers are allocated per collection and year: `INV-YYYY-NNN` for invoices and GST invoices, `QT-YYYY-NNN` for quotations, and `QTDR-YYYY-NNN` for discount quotations. The year comes from the submitted date. Allocation reads the latest matching number and increments it; it does not use an atomic counter. Numbers can overlap between issuers and types, so include both when verifying.
+Bill numbers are allocated per collection and year. The submitted date supplies the year, and `billNumberCounters` allocates each sequence atomically, starting after existing records. Numbers can overlap between issuers and collections, so include both issuer and type when verifying.
 
-Proforma records share invoice collections and use `documentType: invoice`. They have no separate sequence or stored proforma discriminator. Their amounts consequently contribute to invoice earnings totals.
+Proforma records share invoice collections, numbering, and earnings totals with standard invoices. New records store an `invoiceVariant` to identify the template. Updates preserve the original bill number and use a revision check to detect edits made in another session.
 
 API families use these existing naming patterns, with `<issuer>` replaced by `mustak` or `mushahid`:
 
-- POST `/api/<issuer>saveinvoice`, `savegst`, `savequotation`, and `savequotationdiscountrate` (each suffix follows the issuer).
+- POST and PATCH `/api/<issuer>saveinvoice`, `savegst`, `savequotation`, and `savequotationdiscountrate` (each suffix follows the issuer). PATCH takes `id` and `revision`. Proforma submits `variant=proforma` to the shared invoice route.
+- GET and DELETE `/api/documents/<issuer>/<kind>`. GET lists saved bills or opens one by ID. DELETE takes an ID.
 - GET `/api/<issuer>generateinvoicepdff`, `generategstpdff`, `generatequotationpdff`, `generatequotationdiscountratepdff`, and `generateinvoiceproformapdff`.
 - GET `/api/earnings/<issuer>`: `gstTotal` and `invoiceTotal`.
 - GET `/api/verifyqrcode`: public document lookup.
 
 ## Current limitations and deployment considerations
 
-- The client password gate uses a hardcoded shared password and the `mk3_authenticated` local-storage flag. It does not authenticate API requests. The inspected save, generation, earnings and verification handlers have no server-side authorization checks.
+- Saving, PDF generation, and bill history use the signed-in session. Earnings and QR verification are public lookups.
 - Verification exposes saved client and document details to callers with matching query parameters. Review the intended public fields before exposing sensitive records.
 - Totals are calculated in the browser and submitted to save handlers, which do not independently recompute all amounts. GST rates are fixed implementation values, without selectable rates or an IGST workflow.
-- Number allocation and latest-record PDF selection need changes for reliable concurrent use.
-- Links reference `/spellings` and `/contact`, but corresponding pages are absent. Root metadata still contains the starter description.
+- The navigation references `/contact`, which has no corresponding page. Root metadata still contains the starter description.
 - Everything in `public/`, including `public/credentials/`, is served as static content. Review the intended visibility of those assets.
 - PDF routes require Node.js, Chromium, local asset access, and enough memory and execution time to render documents. A static export cannot provide the database or PDF APIs. Chromium launches currently use `--no-sandbox` flags.
 - The root layout loads Inter through `next/font/google`; builds may require network access for font retrieval.

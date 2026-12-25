@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import clientPromise from '@/lib/mongodb';
+import { activeBill } from '@/lib/bill-records';
 
 type MustakGstDoc = {
   totalAmountAfterTax: number;
@@ -17,6 +18,7 @@ export async function GET() {
     const gstResult = await db
       .collection<MustakGstDoc>('mustakgst')
       .aggregate<{ _id: null; total: number }>([
+        { $match: activeBill },
         {
           $group: {
             _id: null,
@@ -29,6 +31,7 @@ export async function GET() {
     const invoiceResult = await db
       .collection<MustakInvoiceDoc>('mustakinvoice')
       .aggregate<{ _id: null; total: number }>([
+        { $match: activeBill },
         {
           $group: {
             _id: null,

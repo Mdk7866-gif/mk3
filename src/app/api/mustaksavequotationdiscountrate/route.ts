@@ -1,8 +1,9 @@
 // src/app/api/mustaksavequotationdiscountrate/route.ts
 import { NextRequest, NextResponse } from 'next/server';
-import { MongoClient, ServerApiVersion, Db } from 'mongodb';
 import QRCode from 'qrcode';
 import clientPromise from '@/lib/mongodb';
+import { nextBillNumber, updateBill } from '@/lib/bill-records';
+import { billSessionRequired } from '@/lib/bill-session';
 
 // Define the expected shape of a single item
 interface DiscountItem {
@@ -30,37 +31,20 @@ const dbName = 'mk3';
 const collectionName = 'mustakquotationdiscountrate';
 
 
-// Generate quotation number in format QTDR-YYYY-NNN
-async function generateQuotationNumber(db: Db, year: string): Promise<string> {
-  const collection = db.collection(collectionName);
-  const latestQuotation = await collection
-    .find({ invoiceNumber: { $regex: `^QTDR-${year}-` } })
-    .sort({ invoiceNumber: -1 })
-    .limit(1)
-    .toArray();
-
-  let sequence = 1;
-  if (latestQuotation.length > 0) {
-    const lastQuotationNumber = latestQuotation[0].invoiceNumber as string;
-    const lastSequence = parseInt(lastQuotationNumber.split('-')[2], 10);
-    sequence = lastSequence + 1;
-  }
-
-  const paddedSequence = sequence.toString().padStart(3, '0');
-  return `QTDR-${year}-${paddedSequence}`;
-}
-
-export async function POST(req: NextRequest) {
+async function saveBill(req: NextRequest) {
+  const denied = billSessionRequired(req);
+  if (denied) return denied;
   try {
-    const body: QuotationDiscountData = await req.json();
+    const body: QuotationDiscountData = await req.json().catch(() => null);
 
     // Validate required fields
     if (
+      !body ||
       !body.date ||
       !body.clientName ||
       !body.clientAddress ||
       (!body.email && !body.mobile) ||
-      !body.items ||
+      !Array.isArray(body.items) ||
       body.items.length === 0
     ) {
       return NextResponse.json(
@@ -103,23 +87,7 @@ export async function POST(req: NextRequest) {
     const client = await clientPromise;
     const db = client.db(dbName);
 
-    const year = body.date.split('/')[2];
-    const quotationNumber = await generateQuotationNumber(db, year);
-
-    const issuer = 'mustak';
-    const documentType = 'quotationdiscountrate';
-    const verifyRoute = 'verifyqrcodefrontendmustak';
-
-    const baseUrl = process.env.WEBSITE_DEPLOYEMENT || 'http://localhost:3000';
-
-    const qrCodeDataURL = await QRCode.toDataURL(
-      `${baseUrl}/${verifyRoute}?invoiceNumber=${quotationNumber}&type=${documentType}`,
-    );
-
-    const document = {
-      invoiceNumber: quotationNumber,
-      issuer,
-      documentType,
+    const fields = {
       date: body.date,
       clientName: body.clientName,
       clientAddress: body.clientAddress,
@@ -128,18 +96,33 @@ export async function POST(req: NextRequest) {
       gstin: body.gstin || '',
       notes: body.notes || '',
       items: body.items,
-      qrCode: qrCodeDataURL,
-      createdAt: new Date(),
     };
+    const kind = 'quotationdiscountrate';
 
     const collection = db.collection(collectionName);
-    const result = await collection.insertOne(document);
+    if (req.method === 'PATCH') return await updateBill(req, collection, kind, fields);
 
-    
+    const year = body.date.split('/')[2];
+    const quotationNumber = await nextBillNumber(db, collectionName, 'QTDR', year);
+    const baseUrl = process.env.WEBSITE_DEPLOYEMENT || 'http://localhost:3000';
+    const qrCode = await QRCode.toDataURL(
+      `\${baseUrl}/verifyqrcodefrontendmustak?invoiceNumber=\${quotationNumber}&type=quotationdiscountrate`,
+    );
+    const result = await collection.insertOne({
+      ...fields,
+      invoiceNumber: quotationNumber,
+      issuer: 'mustak',
+      documentType: 'quotationdiscountrate',
+      qrCode,
+      createdAt: new Date(),
+    });
+
     return NextResponse.json(
       {
         message: 'Quotation (discount rate) saved successfully',
+        id: result.insertedId.toString(),
         quotationId: result.insertedId.toString(),
+        revision: 0,
         invoiceNumber: quotationNumber,
       },
       { status: 200 },
@@ -154,3 +137,7 @@ export async function POST(req: NextRequest) {
     );
   }
 }
+
+
+export const POST = saveBill;
+export const PATCH = saveBill;

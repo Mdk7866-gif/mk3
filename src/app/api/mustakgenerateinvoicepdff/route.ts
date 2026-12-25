@@ -4,6 +4,9 @@ import path from 'path';
 import { NextResponse } from 'next/server';
 import puppeteer, { Page } from 'puppeteer';
 import clientPromise from '@/lib/mongodb';
+import { findBillForPdf, validBillId } from '@/lib/bill-records';
+import { billSessionRequired } from '@/lib/bill-session';
+import type { NextRequest } from 'next/server';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -749,26 +752,27 @@ async function waitForImagesLoad(page: Page, timeoutMs = 6000): Promise<void> {
 
 /* ---------- Route Handler ---------- */
 
-export async function GET(): Promise<NextResponse> {
+export async function GET(request: NextRequest): Promise<NextResponse> {
+  const denied = billSessionRequired(request);
+  if (denied) return denied;
+  const id = request.nextUrl.searchParams.get('id');
+  if (id !== null && !validBillId(id)) {
+    return NextResponse.json({ message: 'Invalid bill ID.' }, { status: 400 });
+  }
+
   try {
     const client = await clientPromise;
     const db = client.db(DB_NAME);
     const collection = db.collection<InvoiceDocument>(COLLECTION_NAME);
 
-    const latest = await collection
-      .find({})
-      .sort({ createdAt: -1 })
-      .limit(1)
-      .toArray();
+    const invoice = await findBillForPdf(collection, 'invoice', id);
 
-    if (!latest.length) {
+    if (!invoice) {
       return NextResponse.json(
         { message: 'No invoices found.' },
         { status: 404 },
       );
     }
-
-    const invoice = latest[0];
     const html = buildInvoiceHtml(invoice);
 
     const browser = await puppeteer.launch({

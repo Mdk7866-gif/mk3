@@ -1,8 +1,9 @@
 // src/app/api/mushahidsavequotation/route.ts
 import { NextRequest, NextResponse } from 'next/server';
-import { MongoClient, ServerApiVersion, Db } from 'mongodb';
 import QRCode from 'qrcode';
 import clientPromise from '@/lib/mongodb';
+import { nextBillNumber, updateBill } from '@/lib/bill-records';
+import { billSessionRequired } from '@/lib/bill-session';
 
 interface Item {
   no: number;
@@ -28,35 +29,20 @@ const collectionName = 'mushahidquotation';
 
 
 // QT-YYYY-NNN generator
-async function generateQuotationNumber(db: Db, year: string): Promise<string> {
-  const collection = db.collection(collectionName);
-
-  const latest = await collection
-    .find({ invoiceNumber: { $regex: `^QT-${year}-` } })
-    .sort({ invoiceNumber: -1 })
-    .limit(1)
-    .toArray();
-
-  let seq = 1;
-  if (latest.length > 0) {
-    const lastSeq = parseInt(latest[0].invoiceNumber.split('-')[2], 10);
-    seq = lastSeq + 1;
-  }
-
-  return `QT-${year}-${seq.toString().padStart(3, '0')}`;
-}
-
-export async function POST(req: NextRequest) {
+async function saveBill(req: NextRequest) {
+  const denied = billSessionRequired(req);
+  if (denied) return denied;
   try {
-    const body: QuotationData = await req.json();
+    const body: QuotationData = await req.json().catch(() => null);
 
     // Validation
     if (
+      !body ||
       !body.date ||
       !body.clientName ||
       !body.clientAddress ||
       (!body.email && !body.mobile) ||
-      !body.items ||
+      !Array.isArray(body.items) ||
       body.items.length === 0
     ) {
       return NextResponse.json(
@@ -84,24 +70,7 @@ export async function POST(req: NextRequest) {
     const client = await clientPromise;
     const db = client.db(dbName);
 
-    const year = body.date.split('/')[2];
-    const quotationNumber = await generateQuotationNumber(db, year);
-
-    const issuer = 'mushahid';
-    const documentType = 'quotation';
-    const verifyRoute = 'verifyqrcodefrontendmushahid';
-
-    const baseUrl = process.env.WEBSITE_DEPLOYEMENT || 'http://localhost:3000';
-
-    const qrCodeDataURL = await QRCode.toDataURL(
-      `${baseUrl}/${verifyRoute}?invoiceNumber=${quotationNumber}&type=${documentType}`
-    );
-
-    // ✅ CLEAN DOCUMENT (NO pdfLink)
-    const document = {
-      invoiceNumber: quotationNumber,
-      issuer,
-      documentType,
+    const fields = {
       date: body.date,
       clientName: body.clientName,
       clientAddress: body.clientAddress,
@@ -110,18 +79,33 @@ export async function POST(req: NextRequest) {
       gstin: body.gstin || '',
       notes: body.notes || '',
       items: body.items,
-      qrCode: qrCodeDataURL,
-      createdAt: new Date(),
     };
+    const kind = 'quotation';
 
     const collection = db.collection(collectionName);
-    const result = await collection.insertOne(document);
+    if (req.method === 'PATCH') return await updateBill(req, collection, kind, fields);
 
-    
+    const year = body.date.split('/')[2];
+    const quotationNumber = await nextBillNumber(db, collectionName, 'QT', year);
+    const baseUrl = process.env.WEBSITE_DEPLOYEMENT || 'http://localhost:3000';
+    const qrCode = await QRCode.toDataURL(
+      `\${baseUrl}/verifyqrcodefrontendmushahid?invoiceNumber=\${quotationNumber}&type=quotation`,
+    );
+    const result = await collection.insertOne({
+      ...fields,
+      invoiceNumber: quotationNumber,
+      issuer: 'mushahid',
+      documentType: 'quotation',
+      qrCode,
+      createdAt: new Date(),
+    });
+
     return NextResponse.json(
       {
         message: 'Quotation saved successfully',
+        id: result.insertedId.toString(),
         quotationId: result.insertedId.toString(),
+        revision: 0,
         invoiceNumber: quotationNumber,
       },
       { status: 200 }
@@ -135,3 +119,6 @@ export async function POST(req: NextRequest) {
     );
   }
 }
+
+export const POST = saveBill;
+export const PATCH = saveBill;

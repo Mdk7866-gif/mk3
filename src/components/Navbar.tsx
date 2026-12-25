@@ -73,7 +73,7 @@ const Navbar = () => {
               <button className="flex items-center gap-1 hover:text-gray-300">
                 {item.name} <ChevronDown size={16} />
               </button>
-              <div className="absolute left-0 mt-2 w-44 bg-gray-800 rounded-md opacity-0 group-hover:opacity-100 transform scale-95 group-hover:scale-100 transition-all duration-150">
+              <div className="absolute right-0 mt-2 w-44 bg-gray-800 rounded-md opacity-0 group-hover:opacity-100 transform scale-95 group-hover:scale-100 transition-all duration-150">
                 {item.dropdown.map((d) => (
                   <Link
                     key={d.label}
@@ -87,15 +87,6 @@ const Navbar = () => {
             </li>
           ))}
 
-          {/* Spellings link (no dropdown) */}
-          <li>
-            <Link
-              href="/spellings"
-              className="hover:text-gray-300 px-2 py-1 text-lg font-medium"
-            >
-              Spellings
-            </Link>
-          </li>
         </ul>
       </div>
 
@@ -146,16 +137,6 @@ const Navbar = () => {
             </div>
           ))}
 
-          {/* Spellings link for mobile */}
-          <div className="border-b border-gray-700">
-            <Link
-              href="/spellings"
-              className="block px-4 py-3 text-lg font-medium hover:bg-gray-700"
-              onClick={() => setIsMobileMenuOpen(false)}
-            >
-              Spellings
-            </Link>
-          </div>
         </div>
       )}
     </nav>

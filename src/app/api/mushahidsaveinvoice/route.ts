@@ -1,9 +1,10 @@
 // src/app/api/mushahidsaveinvoice/route.ts
 
 import { NextRequest, NextResponse } from 'next/server';
-import { MongoClient, ServerApiVersion, Db } from 'mongodb';
 import QRCode from 'qrcode';
 import clientPromise from '@/lib/mongodb';
+import { nextBillNumber, updateBill } from '@/lib/bill-records';
+import { billSessionRequired } from '@/lib/bill-session';
 
 // Define the expected shape of a single item
 interface Item {
@@ -33,36 +34,20 @@ const dbName = 'mk3';
 const collectionName = 'mushahidinvoice';
 
 
-// Generate invoice number INV-YYYY-NNN
-async function generateInvoiceNumber(db: Db, year: string): Promise<string> {
-  const collection = db.collection(collectionName);
-
-  const latest = await collection
-    .find({ invoiceNumber: { $regex: `^INV-${year}-` } })
-    .sort({ invoiceNumber: -1 })
-    .limit(1)
-    .toArray();
-
-  let seq = 1;
-  if (latest.length > 0) {
-    const lastSeq = parseInt(latest[0].invoiceNumber.split('-')[2], 10);
-    seq = lastSeq + 1;
-  }
-
-  return `INV-${year}-${seq.toString().padStart(3, '0')}`;
-}
-
-export async function POST(req: NextRequest) {
+async function saveBill(req: NextRequest) {
+  const denied = billSessionRequired(req);
+  if (denied) return denied;
   try {
-    const body: InvoiceData = await req.json();
+    const body: InvoiceData = await req.json().catch(() => null);
 
     // Required validation
     if (
+      !body ||
       !body.date ||
       !body.clientName ||
       !body.clientAddress ||
       (!body.email && !body.mobile) ||
-      !body.items ||
+      !Array.isArray(body.items) ||
       body.items.length === 0 ||
       !body.totalAmount ||
       !body.amountInWords
@@ -94,24 +79,7 @@ export async function POST(req: NextRequest) {
     const client = await clientPromise;
     const db = client.db(dbName);
 
-    const year = body.date.split('/')[2];
-    const invoiceNumber = await generateInvoiceNumber(db, year);
-
-    const issuer = 'mushahid';
-    const documentType = 'invoice';
-    const verifyRoute = 'verifyqrcodefrontendmushahid';
-
-    const baseUrl = process.env.WEBSITE_DEPLOYEMENT || 'http://localhost:3000';
-
-    const qrCodeDataURL = await QRCode.toDataURL(
-      `${baseUrl}/${verifyRoute}?invoiceNumber=${invoiceNumber}&type=${documentType}`
-    );
-
-    // ✅ FINAL CLEAN DOCUMENT (NO pdfLink)
-    const document = {
-      invoiceNumber,
-      issuer,
-      documentType,
+    const fields = {
       date: body.date,
       clientName: body.clientName,
       clientAddress: body.clientAddress,
@@ -122,18 +90,35 @@ export async function POST(req: NextRequest) {
       items: body.items,
       totalAmount: body.totalAmount,
       amountInWords: body.amountInWords,
-      qrCode: qrCodeDataURL,
-      createdAt: new Date(),
     };
 
-    const collection = db.collection(collectionName);
-    const result = await collection.insertOne(document);
+    const kind = req.nextUrl.searchParams.get('variant') === 'proforma' ? 'proformainvoice' : 'invoice';
 
-    
+    const collection = db.collection(collectionName);
+    if (req.method === 'PATCH') return await updateBill(req, collection, kind, fields);
+
+    const year = body.date.split('/')[2];
+    const invoiceNumber = await nextBillNumber(db, collectionName, 'INV', year);
+    const baseUrl = process.env.WEBSITE_DEPLOYEMENT || 'http://localhost:3000';
+    const qrCode = await QRCode.toDataURL(
+      `\${baseUrl}/verifyqrcodefrontendmushahid?invoiceNumber=\${invoiceNumber}&type=invoice`,
+    );
+    const result = await collection.insertOne({
+      ...fields,
+      invoiceNumber,
+      issuer: 'mushahid',
+      documentType: 'invoice',
+      invoiceVariant: kind,
+      qrCode,
+      createdAt: new Date(),
+    });
+
     return NextResponse.json(
       {
         message: 'Invoice saved successfully',
+        id: result.insertedId.toString(),
         invoiceId: result.insertedId.toString(),
+        revision: 0,
         invoiceNumber,
       },
       { status: 200 }
@@ -147,3 +132,6 @@ export async function POST(req: NextRequest) {
     );
   }
 }
+
+export const POST = saveBill;
+export const PATCH = saveBill;

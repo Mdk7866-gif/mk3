@@ -2,6 +2,7 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import clientPromise from '@/lib/mongodb';
+import { activeBill } from '@/lib/bill-records';
 
 // MongoDB connection URI from environment variables
 const dbName = 'mk3';
@@ -58,7 +59,7 @@ export async function GET(req: NextRequest) {
           continue;
         }
         const collection = db.collection(collectionName);
-        const invoice = await collection.findOne({ invoiceNumber });
+        const invoice = await collection.findOne({ ...activeBill, invoiceNumber }, { projection: { revision: 0, updatedAt: 0, invoiceVariant: 0 } });
         if (invoice) {
           resolvedInvoice = invoice;
           resolvedIssuer = issuerKey;

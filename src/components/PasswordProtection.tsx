@@ -2,8 +2,6 @@
 
 import { useState, useEffect, ReactNode } from 'react';
 
-const PASSWORD = '174216';
-const STORAGE_KEY = 'mk3_authenticated';
 
 interface PasswordProtectionProps {
   children: ReactNode;
@@ -14,27 +12,37 @@ export default function PasswordProtection({ children }: PasswordProtectionProps
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
 
+  const [submitting, setSubmitting] = useState(false);
+
   useEffect(() => {
-    // Check if user is already authenticated
-    const authStatus = localStorage.getItem(STORAGE_KEY);
-    if (authStatus === 'true') {
-      setIsAuthenticated(true);
-    } else {
-      setIsAuthenticated(false);
-    }
+    const controller = new AbortController();
+    fetch('/api/session', { cache: 'no-store', signal: controller.signal })
+      .then((response) => response.json())
+      .then((session) => setIsAuthenticated(session.authenticated === true))
+      .catch(() => {
+        if (!controller.signal.aborted) setIsAuthenticated(false);
+      });
+    return () => controller.abort();
   }, []);
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSubmit = async (event: React.FormEvent) => {
+    event.preventDefault();
     setError('');
-
-    if (password === PASSWORD) {
-      localStorage.setItem(STORAGE_KEY, 'true');
+    setSubmitting(true);
+    try {
+      const response = await fetch('/api/session', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.message || 'Could not sign in.');
       setIsAuthenticated(true);
+    } catch (error) {
+      setError(error instanceof Error ? error.message : 'Could not sign in.');
+    } finally {
       setPassword('');
-    } else {
-      setError('Incorrect password. Please try again.');
-      setPassword('');
+      setSubmitting(false);
     }
   };
 
@@ -65,6 +73,8 @@ export default function PasswordProtection({ children }: PasswordProtectionProps
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="Enter password"
+                autoComplete="current-password"
+                required
                 className="w-full px-4 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
                 autoFocus
               />
@@ -74,9 +84,10 @@ export default function PasswordProtection({ children }: PasswordProtectionProps
             </div>
             <button
               type="submit"
+              disabled={submitting}
               className="w-full bg-blue-600 text-white py-2 px-4 rounded-md hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 transition-colors"
             >
-              Submit
+              {submitting ? 'Signing in...' : 'Sign in'}
             </button>
           </form>
         </div>

@@ -1,8 +1,9 @@
 // src/app/api/mustaksavequotation/route.ts
 import { NextRequest, NextResponse } from 'next/server';
-import { MongoClient, ServerApiVersion, Db } from 'mongodb';
 import QRCode from 'qrcode';
 import clientPromise from '@/lib/mongodb';
+import { nextBillNumber, updateBill } from '@/lib/bill-records';
+import { billSessionRequired } from '@/lib/bill-session';
 
 // Define the expected shape of a single item
 interface Item {
@@ -29,44 +30,21 @@ interface QuotationData {
 const dbName = 'mk3';
 const collectionName = 'mustakquotation';
 
-// Create a MongoDB client
-
-// Generate quotation number in format QT-YYYY-NNN
-async function generateQuotationNumber(db: Db, year: string): Promise<string> {
-  const collection = db.collection(collectionName);
-
-  // Find the latest quotation for the given year
-  const latestQuotation = await collection
-    .find({ invoiceNumber: { $regex: `^QT-${year}-` } })
-    .sort({ invoiceNumber: -1 })
-    .limit(1)
-    .toArray();
-
-  let sequence = 1;
-  if (latestQuotation.length > 0) {
-    const lastQuotationNumber = latestQuotation[0].invoiceNumber; // e.g., QT-2025-001
-    const lastSequence = parseInt(lastQuotationNumber.split('-')[2], 10);
-    sequence = lastSequence + 1;
-  }
-
-  // Pad sequence to three digits (e.g., 001, 002, etc.)
-  const paddedSequence = sequence.toString().padStart(3, '0');
-  return `QT-${year}-${paddedSequence}`;
-}
-
-// POST handler for the /api/mustaksavequotation endpoint
-export async function POST(req: NextRequest) {
+async function saveBill(req: NextRequest) {
+  const denied = billSessionRequired(req);
+  if (denied) return denied;
   try {
     // Parse the request body
-    const body: QuotationData = await req.json();
+    const body: QuotationData = await req.json().catch(() => null);
 
     // Validate required fields
     if (
+      !body ||
       !body.date ||
       !body.clientName ||
       !body.clientAddress ||
       (!body.email && !body.mobile) || // At least one of email or mobile required
-      !body.items ||
+      !Array.isArray(body.items) ||
       body.items.length === 0
     ) {
       return NextResponse.json(
@@ -104,28 +82,7 @@ export async function POST(req: NextRequest) {
     const client = await clientPromise;
     const db = client.db(dbName);
 
-    // Extract year from date (DD/MM/YYYY -> YYYY)
-    const year = body.date.split('/')[2];
-
-    // Generate quotation number
-    const quotationNumber = await generateQuotationNumber(db, year);
-
-    const issuer = 'mustak';
-    const documentType = 'quotation';
-    const verifyRoute = 'verifyqrcodefrontendmustak';
-
-    const baseUrl = process.env.WEBSITE_DEPLOYEMENT || 'http://localhost:3000';
-
-    // Generate QR code (encoding the verify endpoint URL with quotationNumber)
-    const qrCodeDataURL = await QRCode.toDataURL(
-      `${baseUrl}/${verifyRoute}?invoiceNumber=${quotationNumber}&type=${documentType}`,
-    );
-
-    // ✅ Prepare the document to insert (NO pdfLink)
-    const document = {
-      invoiceNumber: quotationNumber,
-      issuer,
-      documentType,
+    const fields = {
       date: body.date,
       clientName: body.clientName,
       clientAddress: body.clientAddress,
@@ -134,21 +91,33 @@ export async function POST(req: NextRequest) {
       gstin: body.gstin || '',
       notes: body.notes || '',
       items: body.items,
-      qrCode: qrCodeDataURL,
-      createdAt: new Date(),
     };
+    const kind = 'quotation';
 
     const collection = db.collection(collectionName);
+    if (req.method === 'PATCH') return await updateBill(req, collection, kind, fields);
 
-    // Insert the document into the mustakquotation collection
-    const result = await collection.insertOne(document);
+    const year = body.date.split('/')[2];
+    const quotationNumber = await nextBillNumber(db, collectionName, 'QT', year);
+    const baseUrl = process.env.WEBSITE_DEPLOYEMENT || 'http://localhost:3000';
+    const qrCode = await QRCode.toDataURL(
+      `\${baseUrl}/verifyqrcodefrontendmustak?invoiceNumber=\${quotationNumber}&type=quotation`,
+    );
+    const result = await collection.insertOne({
+      ...fields,
+      invoiceNumber: quotationNumber,
+      issuer: 'mustak',
+      documentType: 'quotation',
+      qrCode,
+      createdAt: new Date(),
+    });
 
-    // Close the MongoDB connection
-    
     return NextResponse.json(
       {
         message: 'Quotation saved successfully',
+        id: result.insertedId.toString(),
         quotationId: result.insertedId.toString(),
+        revision: 0,
         invoiceNumber: quotationNumber,
       },
       { status: 200 },
@@ -164,3 +133,6 @@ export async function POST(req: NextRequest) {
     );
   }
 }
+
+export const POST = saveBill;
+export const PATCH = saveBill;

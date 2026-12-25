@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { MongoClient, ServerApiVersion, Db } from 'mongodb';
 import QRCode from 'qrcode';
 import clientPromise from '@/lib/mongodb';
+import { nextBillNumber, updateBill } from '@/lib/bill-records';
+import { billSessionRequired } from '@/lib/bill-session';
 
 // Define the expected shape of a single item
 interface Item {
@@ -37,44 +38,21 @@ interface GstInvoiceData {
 const dbName = 'mk3';
 const collectionName = 'mushahidgst';
 
-// Create a MongoDB client
-
-// Generate invoice number in format INV-YYYY-NNN
-async function generateInvoiceNumber(db: Db, year: string): Promise<string> {
-  const collection = db.collection(collectionName);
-
-  // Find the latest invoice for the given year
-  const latestInvoice = await collection
-    .find({ invoiceNumber: { $regex: `^INV-${year}-` } })
-    .sort({ invoiceNumber: -1 })
-    .limit(1)
-    .toArray();
-
-  let sequence = 1;
-  if (latestInvoice.length > 0) {
-    const lastInvoiceNumber = latestInvoice[0].invoiceNumber; // e.g., INV-2025-001
-    const lastSequence = parseInt(lastInvoiceNumber.split('-')[2], 10);
-    sequence = lastSequence + 1;
-  }
-
-  // Pad sequence to three digits (e.g., 001, 002, etc.)
-  const paddedSequence = sequence.toString().padStart(3, '0');
-  return `INV-${year}-${paddedSequence}`;
-}
-
-// POST handler for the /api/mushahidsavegst endpoint
-export async function POST(req: NextRequest) {
+async function saveBill(req: NextRequest) {
+  const denied = billSessionRequired(req);
+  if (denied) return denied;
   try {
     // Parse the request body
-    const body: GstInvoiceData = await req.json();
+    const body: GstInvoiceData = await req.json().catch(() => null);
 
     // Validate required fields
     if (
+      !body ||
       !body.date ||
       !body.clientName ||
       !body.clientAddress ||
       (!body.email && !body.mobile) || // At least one of email or mobile required
-      !body.items ||
+      !Array.isArray(body.items) ||
       body.items.length === 0 ||
       body.totalAmountBeforeTax === undefined ||
       body.cgst === undefined ||
@@ -126,28 +104,7 @@ export async function POST(req: NextRequest) {
     const client = await clientPromise;
     const db = client.db(dbName);
 
-    // Extract year from date (DD/MM/YYYY -> YYYY)
-    const year = body.date.split('/')[2];
-
-    // Generate invoice number
-    const invoiceNumber = await generateInvoiceNumber(db, year);
-
-    const issuer = 'mushahid';
-    const documentType = 'gst';
-    const verifyRoute = 'verifyqrcodefrontendmushahid';
-
-    const baseUrl = process.env.WEBSITE_DEPLOYEMENT || 'http://localhost:3000';
-
-    // Generate QR code (encoding the verify endpoint URL with invoiceNumber)
-    const qrCodeDataURL = await QRCode.toDataURL(
-      `${baseUrl}/${verifyRoute}?invoiceNumber=${invoiceNumber}&type=${documentType}`,
-    );
-
-    // Prepare the document to insert (no Cloudinary/pdfLink now)
-    const document = {
-      invoiceNumber,
-      issuer,
-      documentType,
+    const fields = {
       date: body.date,
       clientName: body.clientName,
       clientAddress: body.clientAddress,
@@ -162,21 +119,33 @@ export async function POST(req: NextRequest) {
       totalTaxAmount: body.totalTaxAmount,
       totalAmountAfterTax: body.totalAmountAfterTax,
       amountInWords: body.amountInWords,
-      qrCode: qrCodeDataURL, // Base64 QR code image
-      createdAt: new Date(),
     };
+    const kind = 'gst';
 
     const collection = db.collection(collectionName);
+    if (req.method === 'PATCH') return await updateBill(req, collection, kind, fields);
 
-    // Insert the document into the mushahidgst collection
-    const result = await collection.insertOne(document);
+    const year = body.date.split('/')[2];
+    const invoiceNumber = await nextBillNumber(db, collectionName, 'INV', year);
+    const baseUrl = process.env.WEBSITE_DEPLOYEMENT || 'http://localhost:3000';
+    const qrCode = await QRCode.toDataURL(
+      `\${baseUrl}/verifyqrcodefrontendmushahid?invoiceNumber=\${invoiceNumber}&type=gst`,
+    );
+    const result = await collection.insertOne({
+      ...fields,
+      invoiceNumber,
+      issuer: 'mushahid',
+      documentType: 'gst',
+      qrCode,
+      createdAt: new Date(),
+    });
 
-    // Close the MongoDB connection
-    
     return NextResponse.json(
       {
         message: 'GST invoice saved successfully',
+        id: result.insertedId.toString(),
         invoiceId: result.insertedId.toString(),
+        revision: 0,
         invoiceNumber,
       },
       { status: 200 },
@@ -192,3 +161,6 @@ export async function POST(req: NextRequest) {
     );
   }
 }
+
+export const POST = saveBill;
+export const PATCH = saveBill;
