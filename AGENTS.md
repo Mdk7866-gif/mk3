@@ -2,7 +2,7 @@
 
 ## Project Structure & Module Organization
 
-MK3 Solutions is a Next.js App Router application for Mustak and Mushahid business documents. Pages and API handlers live in `src/app/`; issuer forms are under `mustak/` and `mushahid/`, and save/PDF endpoints under `api/`. Shared forms and navigation live in `src/components/`, with earnings cards in `Homepagecardstotalearning/`. Use `src/lib/mongodb.ts` for database connections. Static QR images, SVGs, and reference documents live in `public/`.
+MK3 Solutions is a Next.js App Router application for Mustak, Mushahid, and Mujahid business documents. Pages and API handlers live in `src/app/`, with forms under each issuer's route and save/PDF endpoints under `api/`. Shared forms and navigation live in `src/components/`, with earnings cards in `Homepagecardstotalearning/`. Use `src/lib/mongodb.ts` for database connections. The shared PDFMake renderer lives in `src/lib/bill-pdfs/`.
 
 ## Build, Test, and Development Commands
 
@@ -23,7 +23,7 @@ Use TypeScript, functional React components, and explicit API payload types. Pre
 
 ## Testing Guidelines
 
-There is no test script, framework, coverage threshold, or established test naming convention. Run lint, type checking, and a production build as applicable. Use a development database to check both issuers' forms, validation, totals, PDF layouts, QR verification, quotation prefill, and payment links. Document reproducible checks in the PR. Include long descriptions and multiple items when checking PDFs.
+There is no test script, framework, coverage threshold, or established test naming convention. Run lint, type checking, and a production build as applicable. Use a development database to check all issuers' forms, validation, totals, PDF layouts, QR verification, and quotation prefill. Document reproducible checks in the PR. Include long descriptions and a bill that spans more than one page.
 
 ## Commit & Pull Request Guidelines
 
@@ -31,4 +31,4 @@ History uses informal messages and descriptive fixes such as `Fix ReferenceError
 
 ## Configuration & Document Integrity
 
-Never commit credentials or `.env.local`. Preserve the existing `WEBSITE_DEPLOYEMENT` spelling. Check field changes across forms, save APIs, PDF templates, and verification views for both issuers. Proforma records share invoice collections; most PDF endpoints select the latest record. The client password gate does not secure APIs. Files in `public/credentials/` are directly accessible.
+Never commit credentials or `.env.local`. Preserve the existing `WEBSITE_DEPLOYEMENT` spelling. Check field changes across forms, save APIs, PDF templates, and verification views for all issuers. Proforma records share invoice collections. Signed-in PDF requests without a bill ID select the latest active record. Files in `public/credentials/` are directly accessible.

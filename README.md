@@ -1,6 +1,6 @@
 # MK3 Solutions
 
-MK3 Solutions is a business document website for three issuers, **Mustak**, **Mushahid**, and **Mujahid**. Staff sign in to create, edit, delete, and download bills. Customers use QR links on the PDFs to verify documents and can open a UPI app to pay when payment links are available. The homepage totals the saved invoices for each issuer. Customers confirm payment in their UPI app.
+MK3 Solutions is a business document website for three issuers, **Mustak**, **Mushahid**, and **Mujahid**. Staff sign in to create, edit, delete, and download bills. Customers can verify documents through their PDF QR links. The homepage totals the saved invoices for each issuer.
 
 ## Start a new AI chat
 
@@ -28,12 +28,10 @@ Every bill form has a **Saved bills** sidebar scoped to the issuer and document 
 | --- | --- |
 | `/` | Homepage with a separate earnings card for each issuer. |
 | `/verifyqrcodefrontendmustak`, `/verifyqrcodefrontendmushahid`, `/verifyqrcodefrontendmujahid` | Customer QR verification pages. Each link authorizes retrieval of one bill. |
-| `/upi-pay` | Opens a UPI payment link with an optional preset amount. |
-| `/upi-payquotation` | Opens a UPI payment link and lets the customer enter the amount. |
 
 ## Repository map
 
-Built with Next.js 16 App Router, React 19, strict TypeScript, Tailwind CSS 4, MongoDB, Puppeteer, and `qrcode`. Turbopack runs the development and production builds. The `@/*` import alias points to `src/*`.
+Built with Next.js 16 App Router, React 19, strict TypeScript, Tailwind CSS 4, MongoDB, PDFMake, and `qrcode`. Turbopack runs the development and production builds. The `@/*` import alias points to `src/*`.
 
 ```text
 src/
@@ -45,12 +43,11 @@ src/
     api/
       documents/[issuer]/[kind]/      Paginated history, record details, and deletion
       <issuer>save*/                  Bill creation and editing
-      <issuer>generate*/              HTML templates and PDF rendering
+      <issuer>generate*/              Signed-in PDF download endpoints
       earnings/<issuer>/             Invoice and GST totals
       session/                      Shared-password sign-in and session check
       verifyqrcode/                  Token-authorized bill verification
     verifyqrcodefrontend*/            Issuer-specific verification pages
-    upi-pay*/                        Payment pages
   components/
     bill-forms/                     Forms shared by Mustak and Mujahid
     BillHistory.tsx, useBillEditor.ts  Shared history, editing, and PDF actions
@@ -66,8 +63,8 @@ src/
     mongodb.ts                       Shared MongoDB connection
     bill-records.ts                  Collection filters, number allocation, and updates
     bill-session.ts                  Server session validation
-    bill-pdfs/                       PDF templates shared by Mustak and Mujahid
-    bill-pdf-issuers.ts              Mustak and Mujahid issuer details for PDFs
+    bill-pdfs/                       Shared PDFMake layout and download handler
+    bill-pdf-issuers.ts              Issuer details for PDFs
     bill-verification.ts             Per-bill verification tokens and QR generation
 default_data/                        Four quotation product lists
 public/                              Static images, QR assets, PDFs, and reference files
@@ -80,9 +77,9 @@ AGENTS.md                            Repository and contribution conventions
 | --- | --- |
 | Add or change a default quotation product | Edit the matching issuer and quotation JSON file in [default_data/](default_data/). Mujahid shares Mustak's lists. Saved quotations load their own MongoDB items. |
 | Change a bill field or calculation | Check the applicable issuer pages, then follow the field through the shared form components, save routes, PDF templates, and verification view. |
-| Change a PDF's layout or issuer information | Start with `src/lib/bill-pdfs/` for Mustak and Mujahid or the corresponding Mushahid PDF route. Update Mujahid's issuer details in `src/lib/bill-pdf-issuers.ts`. |
+| Change a PDF's layout or issuer information | Update the layout in `src/lib/bill-pdfs/render.ts` or the issuer's details in `src/lib/bill-pdf-issuers.ts`. |
 | Change the history sidebar or editing flow | Start with [BillHistory.tsx](src/components/BillHistory.tsx), [useBillEditor.ts](src/components/useBillEditor.ts), and the [documents API](src/app/api/documents/%5Bissuer%5D/%5Bkind%5D/route.ts). |
-| Change QR verification or payments | Start with [VerifyInvoicePage.tsx](src/components/VerifyInvoicePage.tsx), [the verification API](src/app/api/verifyqrcode/route.ts), and the `upi-pay*` routes. The verification QR is generated in `src/lib/bill-verification.ts`. |
+| Change QR verification | Start with [VerifyInvoicePage.tsx](src/components/VerifyInvoicePage.tsx), [the verification API](src/app/api/verifyqrcode/route.ts), and `src/lib/bill-verification.ts`. |
 
 All four quotation lists currently contain 21 default items, including **Curve Ceiling** at item 10 and **Gypsum Xpert Section (Gyproc)**. Use numeric values in the JSON. Standard items use `rate`. Discount items use `originalRate` and `discountRate`.
 
@@ -97,7 +94,7 @@ All four quotation lists currently contain 21 default items, including **Curve C
 
 ## Local setup
 
-Use Node.js 20.9 or later, npm, a development MongoDB instance, and a machine that can run Puppeteer's Chromium browser.
+Use Node.js 20.9 or later, npm, and a development MongoDB instance.
 
 ```sh
 npm ci
@@ -118,7 +115,11 @@ npm run dev
 
 Open `http://localhost:3000` and sign in. Keep `.env.local` and actual credentials out of Git and AI chat attachments. Set `MK3_PASSWORD` separately in the deployment environment. The existing `WEBSITE_DEPLOYEMENT` spelling is used when creating PDF verification links. Use a consistent public HTTPS origin for deployment. PDF templates also check `NEXT_PUBLIC_BASE_URL`, `SITE_URL`, and `VERCEL_URL` when resolving their base URLs.
 
-Saving, history, and PDF generation require the eight-hour server session issued by `/api/session`. Earnings endpoints return issuer totals. Verification requires the bill token from its PDF. The UPI pages launch a payment app. The app has no payment callback or reconciliation. Files in `public/`, including `public/credentials/`, are directly served.
+Saving, history, and PDF generation require the eight-hour server session issued by `/api/session`. Earnings endpoints return issuer totals. Verification requires the bill token from its PDF. Files in `public/`, including `public/credentials/`, are directly served.
+
+## PDF downloads on Vercel
+
+The PDF endpoints use the Node.js runtime. PDFMake renders in memory with fonts bundled by the package. Use **Saved bills** to download older records with the same document numbers and current verification QR codes. Item table headers repeat across pages on long bills.
 
 ## QR verification and existing PDFs
 
