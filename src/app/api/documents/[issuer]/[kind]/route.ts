@@ -3,13 +3,14 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { billCollection, billFilter, billKinds, validBillId, type BillKind } from '@/lib/bill-records';
 import { billSessionRequired } from '@/lib/bill-session';
 import clientPromise from '@/lib/mongodb';
+import { isBillIssuer } from '@/lib/bill-issuers';
 
 type Context = { params: Promise<{ issuer: string; kind: string }> };
 const noStore = { 'Cache-Control': 'no-store' };
 
 async function documentScope(context: Context) {
   const { issuer, kind } = await context.params;
-  if ((issuer !== 'mustak' && issuer !== 'mushahid') || !billKinds.includes(kind as BillKind)) return null;
+  if (!isBillIssuer(issuer) || !billKinds.includes(kind as BillKind)) return null;
 
   const billKind = kind as BillKind;
   const client = await clientPromise;

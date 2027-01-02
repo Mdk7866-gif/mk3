@@ -1,104 +1,41 @@
-//src/app/api/verifyqrcode/route.ts
-
-import { NextRequest, NextResponse } from 'next/server';
+﻿import { NextResponse, type NextRequest } from 'next/server';
 import clientPromise from '@/lib/mongodb';
-import { activeBill } from '@/lib/bill-records';
+import { isBillIssuer } from '@/lib/bill-issuers';
+import { validBillId } from '@/lib/bill-records';
+import { findVerifiedBill, verificationTokenPattern } from '@/lib/bill-verification';
 
-// MongoDB connection URI from environment variables
-const dbName = 'mk3';
+const verificationTypes = ['invoice', 'gst', 'quotation', 'quotationdiscountrate'] as const;
+const headers = { 'Cache-Control': 'no-store' };
 
-const COLLECTION_MAP: Record<string, Record<string, string>> = {
-  mushahid: {
-    gst: 'mushahidgst',
-    invoice: 'mushahidinvoice',
-    quotation: 'mushahidquotation',
-    quotationdiscountrate: 'mushahidquotationdiscountrate',
-  },
-  mustak: {
-    gst: 'mustakgst',
-    invoice: 'mustakinvoice',
-    quotation: 'mustakquotation',
-    quotationdiscountrate: 'mustakquotationdiscountrate',
-  },
-};
+export function GET() {
+  return NextResponse.json({ message: 'A current bill verification link is required.' }, { status: 404, headers });
+}
 
-// Create a MongoDB client
-
-// GET handler for the /api/verifyqrcode endpoint
-export async function GET(req: NextRequest) {
-  const invoiceNumber = req.nextUrl.searchParams.get('invoiceNumber');
-  const issuer = req.nextUrl.searchParams.get('issuer') || undefined;
-  const requestedType = req.nextUrl.searchParams.get('type') || undefined;
-
-  if (!invoiceNumber) {
-    return NextResponse.json(
-      { message: 'Invoice number is required in query parameter: ?invoiceNumber=INV-YYYY-NNN' },
-      { status: 400 }
-    );
+export async function POST(request: NextRequest) {
+  const body: { issuer?: unknown; type?: unknown; id?: unknown; token?: unknown } | null =
+    await request.json().catch(() => null);
+  const { issuer, id, token } = body ?? {};
+  const kind = verificationTypes.find((type) => type === body?.type);
+  if (!isBillIssuer(issuer) || !kind || typeof id !== 'string' || !validBillId(id) ||
+      typeof token !== 'string' || !verificationTokenPattern.test(token)) {
+    return NextResponse.json({ message: 'A current bill verification link is required.' }, { status: 400, headers });
   }
 
   try {
     const client = await clientPromise;
-    const db = client.db(dbName);
+    const bill = await findVerifiedBill(client.db('mk3'), issuer, kind, id, token);
+    if (!bill) return NextResponse.json({ message: 'Bill verification link is invalid or no longer available.' }, { status: 404, headers });
 
-    const searchIssuers = issuer ? [issuer] : Object.keys(COLLECTION_MAP);
-    let resolvedInvoice: Record<string, unknown> | null = null;
-    let resolvedIssuer = issuer;
-    let resolvedType = requestedType;
-
-    for (const issuerKey of searchIssuers) {
-      const collectionsForIssuer = COLLECTION_MAP[issuerKey];
-      if (!collectionsForIssuer) {
-        continue;
-      }
-
-      const searchTypes = requestedType ? [requestedType] : Object.keys(collectionsForIssuer);
-      for (const typeKey of searchTypes) {
-        const collectionName = collectionsForIssuer[typeKey];
-        if (!collectionName) {
-          continue;
-        }
-        const collection = db.collection(collectionName);
-        const invoice = await collection.findOne({ ...activeBill, invoiceNumber }, { projection: { revision: 0, updatedAt: 0, invoiceVariant: 0 } });
-        if (invoice) {
-          resolvedInvoice = invoice;
-          resolvedIssuer = issuerKey;
-          resolvedType = typeKey;
-          break;
-        }
-      }
-
-      if (resolvedInvoice) {
-        break;
-      }
-    }
-
-    if (!resolvedInvoice) {
-      return NextResponse.json(
-        { message: `Invoice with number ${invoiceNumber} not found.` },
-        { status: 404 }
-      );
-    }
-
-    const publicInvoice = { ...(resolvedInvoice as Record<string, unknown>) };
-    delete (publicInvoice as Record<string, unknown>)._id;
-
-    const response = {
+    const { invoiceVariant, ...details } = bill;
+    return NextResponse.json({
+      ...details,
       verified: true,
-      message: `Invoice verification successful. The following details have been confirmed from our records:`,
-      issuer: resolvedIssuer,
-      documentType: resolvedType,
-      ...publicInvoice,
-    };
-
-    return NextResponse.json(response, { status: 200 });
+      message: 'Document verified against our records.',
+      issuer,
+      documentType: invoiceVariant === 'proformainvoice' ? 'proformainvoice' : kind,
+    }, { headers });
   } catch (error) {
-    console.error('Error verifying QR code/invoice:', error);
-    const message = error instanceof Error ? error.message : 'Unknown error';
-    return NextResponse.json(
-      { message: `Verification failed: ${message}` },
-      { status: 500 }
-    );
-  } finally {
-      }
+    console.error('Error verifying bill:', error);
+    return NextResponse.json({ message: 'Verification is temporarily unavailable.' }, { status: 500, headers });
+  }
 }

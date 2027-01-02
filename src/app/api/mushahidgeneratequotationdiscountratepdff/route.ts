@@ -1,9 +1,8 @@
 // src/app/api/mushahidgeneratequotationdiscountratepdff/route.ts
-import fs from 'fs';
-import path from 'path';
 import { NextResponse } from 'next/server';
 import puppeteer, { Page } from 'puppeteer';
 import clientPromise from '@/lib/mongodb';
+import { createBillVerificationQr, type BillVerificationQr } from '@/lib/bill-verification';
 import { findBillForPdf, validBillId } from '@/lib/bill-records';
 import { billSessionRequired } from '@/lib/bill-session';
 import type { NextRequest } from 'next/server';
@@ -13,22 +12,6 @@ export const dynamic = 'force-dynamic';
 
 const DB_NAME = 'mk3';
 const COLLECTION_NAME = 'mushahidquotationdiscountrate';
-
-const vercelUrl = process.env.VERCEL_URL;
-const normalizedVercelUrl = vercelUrl
-  ? vercelUrl.startsWith('http')
-    ? vercelUrl
-    : `https://${vercelUrl}`
-  : null;
-
-const DEFAULT_PUBLIC_BASE_URL =
-  process.env.NEXT_PUBLIC_SITE_URL ||
-  process.env.NEXT_PUBLIC_BASE_URL ||
-  process.env.SITE_URL ||
-  process.env.WEBSITE_DEPLOYEMENT ||
-  normalizedVercelUrl ||
-  'http://localhost:3000';
-
 
 /* ---------- Types ---------- */
 
@@ -53,93 +36,13 @@ interface DiscountQuotationDocument {
   items?: DiscountQuotationItem[];
   amountInWords?: string;
   notes?: string;
-  qrCode?: unknown;
-  qr?: unknown;
-  verificationUrl?: string;
-  verifyUrl?: string;
-  qrLink?: string;
   issuer?: string;
   documentType?: string;
   createdAt?: Date;
   [key: string]: unknown;
 }
 
-/* ---------- QR Helpers ---------- */
-
-function getQrDataUri(qrAny: unknown): string | null {
-  try {
-    if (!qrAny) return null;
-
-    const qr =
-      typeof qrAny === 'object' &&
-      qrAny !== null &&
-      ('qrCode' in qrAny || 'qr' in qrAny)
-        ? ((qrAny as { qrCode?: unknown; qr?: unknown }).qrCode ??
-           (qrAny as { qrCode?: unknown; qr?: unknown }).qr)
-        : qrAny;
-
-    if (!qr) return null;
-
-    if (typeof qr === 'string' && qr.startsWith('data:')) return qr;
-    if (typeof qr === 'string' && (qr.startsWith('http://') || qr.startsWith('https://')))
-      return qr;
-
-    if (
-      typeof qr === 'string' &&
-      (qr.startsWith('/') || qr.includes('./') || qr.includes('../') || qr.includes('/mnt/'))
-    ) {
-      try {
-        const filePath = path.isAbsolute(qr) ? qr : path.resolve(process.cwd(), qr);
-        if (fs.existsSync(filePath)) {
-          const fileBuffer = fs.readFileSync(filePath);
-          const ext = path.extname(filePath).toLowerCase();
-          const mime = ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg' : 'image/png';
-          return `data:${mime};base64,${fileBuffer.toString('base64')}`;
-        }
-      } catch { /* ignore */ }
-    }
-
-    if (typeof qr === 'string' && /^[A-Za-z0-9+/=\s]+$/.test(qr) && qr.length > 100)
-      return `data:image/png;base64,${qr.replace(/\s+/g, '')}`;
-
-    if (qr && typeof qr === 'object' && 'buffer' in qr) {
-      const bufLike = (qr as { buffer: Buffer | ArrayBuffer | Uint8Array }).buffer;
-      const b = Buffer.isBuffer(bufLike) ? bufLike : Buffer.from(bufLike as ArrayBuffer);
-      return `data:image/png;base64,${b.toString('base64')}`;
-    }
-
-    if (Buffer.isBuffer(qr))
-      return `data:image/png;base64,${qr.toString('base64')}`;
-
-    if (Array.isArray(qr) && qr.length > 0 && typeof qr[0] === 'number')
-      return `data:image/png;base64,${Buffer.from(qr).toString('base64')}`;
-
-    return null;
-  } catch (err) {
-    console.error('getQrDataUri error:', err);
-    return null;
-  }
-}
-
 /* ---------- URL Helper ---------- */
-
-function buildVerificationUrl(doc: DiscountQuotationDocument): string | null {
-  const rawUrl = doc.verificationUrl || doc.verifyUrl || doc.qrLink;
-  if (typeof rawUrl === 'string' && rawUrl.length > 4) return rawUrl;
-
-  const invoiceNumber = doc.invoiceNumber;
-  if (!invoiceNumber) return null;
-
-  const base = DEFAULT_PUBLIC_BASE_URL.startsWith('http')
-    ? DEFAULT_PUBLIC_BASE_URL
-    : `https://${DEFAULT_PUBLIC_BASE_URL}`;
-
-  const url = new URL('/verifyqrcodefrontendmushahid', base);
-  url.searchParams.set('invoiceNumber', invoiceNumber);
-  if (doc.documentType) url.searchParams.set('type', doc.documentType);
-  url.searchParams.set('issuer', 'mushahid');
-  return url.toString();
-}
 
 /* ---------- Rate Cell ---------- */
 
@@ -164,9 +67,7 @@ function renderRateCell(item: DiscountQuotationItem): string {
 
 /* ---------- HTML Builder ---------- */
 
-function buildDiscountQuotationHtml(quotation: DiscountQuotationDocument): string {
-  const qrDataUri = getQrDataUri(quotation.qrCode ?? quotation.qr);
-  const verificationUrl = buildVerificationUrl(quotation);
+function buildDiscountQuotationHtml(quotation: DiscountQuotationDocument, { qrDataUri, verificationUrl }: BillVerificationQr): string {
 
   const items: DiscountQuotationItem[] = quotation.items ?? [];
   const itemsCount = items.length;
@@ -384,7 +285,8 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     if (!quotation) {
       return NextResponse.json({ message: 'No discount rate quotations found.' }, { status: 404 });
     }
-    const html = buildDiscountQuotationHtml(quotation);
+    const verification = await createBillVerificationQr(db, 'mushahid', 'quotationdiscountrate', quotation._id);
+    const html = buildDiscountQuotationHtml(quotation, verification);
 
     const browser = await puppeteer.launch({ args: ['--no-sandbox', '--disable-setuid-sandbox'] });
 

@@ -4,6 +4,7 @@ import path from 'path';
 import { NextResponse } from 'next/server';
 import puppeteer, { Page } from 'puppeteer';
 import clientPromise from '@/lib/mongodb';
+import { createBillVerificationQr, type BillVerificationQr } from '@/lib/bill-verification';
 import { findBillForPdf, validBillId } from '@/lib/bill-records';
 import { billSessionRequired } from '@/lib/bill-session';
 import type { NextRequest } from 'next/server';
@@ -43,12 +44,7 @@ interface InvoiceItem {
 interface Invoice {
     _id?: unknown;
 
-    qrCode?: unknown;
-    qr?: unknown;
 
-    verificationUrl?: string;
-    verifyUrl?: string;
-    qrLink?: string;
 
     invoiceNumber?: string;
     issuer?: string;
@@ -87,78 +83,6 @@ interface Invoice {
 
 /* ---------- HELPERS ---------- */
 
-function getQrDataUri(qrAny: unknown): string | null {
-    try {
-        if (!qrAny) return null;
-
-        const qr =
-            typeof qrAny === 'object' &&
-                qrAny !== null &&
-                ('qrCode' in qrAny || 'qr' in qrAny)
-                ? ((qrAny as { qrCode?: unknown; qr?: unknown }).qrCode ??
-                    (qrAny as { qrCode?: unknown; qr?: unknown }).qr)
-                : qrAny;
-
-        if (!qr) return null;
-
-        if (typeof qr === 'string' && qr.startsWith('data:')) return qr;
-        if (
-            typeof qr === 'string' &&
-            (qr.startsWith('http://') || qr.startsWith('https://'))
-        ) {
-            return qr;
-        }
-
-        if (
-            typeof qr === 'string' &&
-            (qr.startsWith('/') ||
-                qr.includes('./') ||
-                qr.includes('../') ||
-                qr.includes('/mnt/'))
-        ) {
-            try {
-                const filePath = path.isAbsolute(qr) ? qr : path.resolve(process.cwd(), qr);
-                if (fs.existsSync(filePath)) {
-                    const fileBuffer = fs.readFileSync(filePath);
-                    const ext = path.extname(filePath).toLowerCase();
-                    const mime =
-                        ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg' : 'image/png';
-                    return `data:${mime};base64,${fileBuffer.toString('base64')}`;
-                }
-            } catch {
-                // ignore file errors
-            }
-        }
-
-        if (
-            typeof qr === 'string' &&
-            /^[A-Za-z0-9+/=\s]+$/.test(qr) &&
-            qr.length > 100
-        ) {
-            return `data:image/png;base64,${qr.replace(/\s+/g, '')}`;
-        }
-
-        if (qr && typeof qr === 'object' && 'buffer' in qr) {
-            const bufLike = (qr as { buffer: Buffer | ArrayBuffer | Uint8Array }).buffer;
-            const b = Buffer.isBuffer(bufLike) ? bufLike : Buffer.from(bufLike as ArrayBuffer);
-            return `data:image/png;base64,${b.toString('base64')}`;
-        }
-
-        if (Buffer.isBuffer(qr)) {
-            return `data:image/png;base64,${qr.toString('base64')}`;
-        }
-
-        if (Array.isArray(qr) && qr.length > 0 && typeof qr[0] === 'number') {
-            return `data:image/png;base64,${Buffer.from(qr).toString('base64')}`;
-        }
-
-        return null;
-    } catch (err) {
-        console.error('getQrDataUri error:', err);
-        return null;
-    }
-}
-
 function loadLocalImageAsDataURI(relPath: string): string | null {
     try {
         const safeRel = relPath.replace(/^\/+/, '');
@@ -173,40 +97,6 @@ function loadLocalImageAsDataURI(relPath: string): string | null {
         console.error('loadLocalImageAsDataURI error:', e);
         return null;
     }
-}
-
-function buildVerificationUrl(invoice: Invoice): string | null {
-    const rawUrl =
-        (typeof invoice.verificationUrl === 'string' && invoice.verificationUrl.length > 4 && invoice.verificationUrl) ||
-        (typeof invoice.verifyUrl === 'string' && invoice.verifyUrl.length > 4 && invoice.verifyUrl) ||
-        (typeof invoice.qrLink === 'string' && invoice.qrLink.length > 4 && invoice.qrLink) ||
-        null;
-
-    if (rawUrl) return rawUrl;
-
-    const invoiceNumber = invoice.invoiceNumber;
-    if (!invoiceNumber) return null;
-
-    const issuer = (invoice.issuer ?? '').toString().toLowerCase();
-
-    const pathname =
-        issuer === 'mushahid'
-            ? '/verifyqrcodefrontendmushahid'
-            : issuer === 'mustak'
-                ? '/verifyqrcodefrontendmustak'
-                : '/verifyqrcodefrontendmushahid';
-
-    const base =
-        DEFAULT_PUBLIC_BASE_URL.startsWith('http')
-            ? DEFAULT_PUBLIC_BASE_URL
-            : `https://${DEFAULT_PUBLIC_BASE_URL}`;
-
-    const url = new URL(pathname, base);
-    url.searchParams.set('invoiceNumber', invoiceNumber);
-    if (invoice.documentType) url.searchParams.set('type', String(invoice.documentType));
-    url.searchParams.set('issuer', issuer || 'mushahid');
-
-    return url.toString();
 }
 
 function buildPaymentLinks(
@@ -278,10 +168,8 @@ function buildPaymentLinks(
     };
 }
 
-function buildInvoiceHtml(invoice: Invoice): string {
-    const qrDataUri = getQrDataUri(invoice.qrCode ?? invoice.qr);
+function buildInvoiceHtml(invoice: Invoice, { qrDataUri, verificationUrl }: BillVerificationQr): string {
     const phonePeQr = loadLocalImageAsDataURI('phonepe-qr.jpg');
-    const verificationUrl = buildVerificationUrl(invoice);
 
     const items: InvoiceItem[] = invoice.items ?? [];
     const itemsCount = items.length;
@@ -707,7 +595,8 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
                 { status: 404 },
             );
         }
-        const html = buildInvoiceHtml(invoice);
+        const verification = await createBillVerificationQr(db, 'mushahid', 'proformainvoice', invoice._id);
+        const html = buildInvoiceHtml(invoice, verification);
 
         const browser = await puppeteer.launch({
             args: ['--no-sandbox', '--disable-setuid-sandbox'],

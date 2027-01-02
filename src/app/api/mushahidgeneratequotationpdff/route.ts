@@ -1,9 +1,8 @@
 // src/app/api/mushahidgeneratequotationpdff/route.ts
-import fs from 'fs';
-import path from 'path';
 import { NextResponse } from 'next/server';
 import puppeteer, { Page } from 'puppeteer';
 import clientPromise from '@/lib/mongodb';
+import { createBillVerificationQr, type BillVerificationQr } from '@/lib/bill-verification';
 import { findBillForPdf, validBillId } from '@/lib/bill-records';
 import { billSessionRequired } from '@/lib/bill-session';
 import type { NextRequest } from 'next/server';
@@ -13,21 +12,6 @@ export const dynamic = 'force-dynamic';
 
 const DB_NAME = 'mk3';
 const COLLECTION_NAME = 'mushahidquotation'; // collection for quotations
-
-const vercelUrl = process.env.VERCEL_URL;
-const normalizedVercelUrl = vercelUrl
-  ? vercelUrl.startsWith('http')
-    ? vercelUrl
-    : `https://${vercelUrl}`
-  : null;
-
-const DEFAULT_PUBLIC_BASE_URL =
-  process.env.NEXT_PUBLIC_SITE_URL ||
-  process.env.NEXT_PUBLIC_BASE_URL ||
-  process.env.SITE_URL ||
-  process.env.WEBSITE_DEPLOYEMENT ||
-  normalizedVercelUrl ||
-  'http://localhost:3000';
 
 /* ---------- TYPES ---------- */
 
@@ -43,12 +27,7 @@ interface QuotationItem {
 interface Quotation {
   _id?: unknown;
 
-  qrCode?: unknown;
-  qr?: unknown;
 
-  verificationUrl?: string;
-  verifyUrl?: string;
-  qrLink?: string;
 
   invoiceNumber?: string; // used as quotation number
   issuer?: string;
@@ -87,108 +66,12 @@ interface Quotation {
 
 /* ---------- HELPERS ---------- */
 
-function getQrDataUri(qrAny: unknown): string | null {
-  try {
-    if (!qrAny) return null;
-
-    const qr =
-      typeof qrAny === 'object' &&
-      qrAny !== null &&
-      ('qrCode' in qrAny || 'qr' in qrAny)
-        ? ((qrAny as { qrCode?: unknown; qr?: unknown }).qrCode ??
-           (qrAny as { qrCode?: unknown; qr?: unknown }).qr)
-        : qrAny;
-
-    if (!qr) return null;
-
-    if (typeof qr === 'string' && qr.startsWith('data:')) return qr;
-    if (typeof qr === 'string' && (qr.startsWith('http://') || qr.startsWith('https://')))
-      return qr;
-
-    if (
-      typeof qr === 'string' &&
-      (qr.startsWith('/') || qr.includes('./') || qr.includes('../') || qr.includes('/mnt/'))
-    ) {
-      try {
-        const filePath = path.isAbsolute(qr) ? qr : path.resolve(process.cwd(), qr);
-        if (fs.existsSync(filePath)) {
-          const fileBuffer = fs.readFileSync(filePath);
-          const ext = path.extname(filePath).toLowerCase();
-          const mime = ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg' : 'image/png';
-          return `data:${mime};base64,${fileBuffer.toString('base64')}`;
-        }
-      } catch {
-        // ignore file errors
-      }
-    }
-
-    if (typeof qr === 'string' && /^[A-Za-z0-9+/=\s]+$/.test(qr) && qr.length > 100) {
-      return `data:image/png;base64,${qr.replace(/\s+/g, '')}`;
-    }
-
-    if (qr && typeof qr === 'object' && 'buffer' in qr) {
-      const bufLike = (qr as { buffer: Buffer | ArrayBuffer | Uint8Array }).buffer;
-      const b = Buffer.isBuffer(bufLike) ? bufLike : Buffer.from(bufLike as ArrayBuffer);
-      return `data:image/png;base64,${b.toString('base64')}`;
-    }
-
-    if (Buffer.isBuffer(qr)) {
-      return `data:image/png;base64,${qr.toString('base64')}`;
-    }
-
-    if (Array.isArray(qr) && qr.length > 0 && typeof qr[0] === 'number') {
-      return `data:image/png;base64,${Buffer.from(qr).toString('base64')}`;
-    }
-
-    return null;
-  } catch (err) {
-    console.error('getQrDataUri error:', err);
-    return null;
-  }
-}
-
-
-
-function buildVerificationUrl(doc: Quotation): string | null {
-  const rawUrl =
-    (typeof doc.verificationUrl === 'string' && doc.verificationUrl.length > 4 && doc.verificationUrl) ||
-    (typeof doc.verifyUrl === 'string' && doc.verifyUrl.length > 4 && doc.verifyUrl) ||
-    (typeof doc.qrLink === 'string' && doc.qrLink.length > 4 && doc.qrLink) ||
-    null;
-
-  if (rawUrl) return rawUrl;
-
-  const invoiceNumber = doc.invoiceNumber;
-  if (!invoiceNumber) return null;
-
-  const issuer = (doc.issuer ?? '').toString().toLowerCase();
-
-  const pathname =
-    issuer === 'mushahid'
-      ? '/verifyqrcodefrontendmushahid'
-      : issuer === 'mustak'
-      ? '/verifyqrcodefrontendmustak'
-      : '/verifyqrcodefrontendmushahid';
-
-  const base =
-    DEFAULT_PUBLIC_BASE_URL.startsWith('http')
-      ? DEFAULT_PUBLIC_BASE_URL
-      : `https://${DEFAULT_PUBLIC_BASE_URL}`;
-
-  const url = new URL(pathname, base);
-  url.searchParams.set('invoiceNumber', invoiceNumber);
-  if (doc.documentType) url.searchParams.set('type', String(doc.documentType));
-  url.searchParams.set('issuer', issuer || 'mushahid');
-
-  return url.toString();
-}
 
 
 
 
-function buildQuotationHtml(quotation: Quotation): string {
-  const qrDataUri = getQrDataUri(quotation.qrCode ?? quotation.qr);
-  const verificationUrl = buildVerificationUrl(quotation);
+
+function buildQuotationHtml(quotation: Quotation, { qrDataUri, verificationUrl }: BillVerificationQr): string {
 
   const items: QuotationItem[] = quotation.items ?? [];
   const itemsCount = items.length;
@@ -478,7 +361,8 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     if (!quotation) {
       return NextResponse.json({ message: 'No quotations found.' }, { status: 404 });
     }
-    const html = buildQuotationHtml(quotation);
+    const verification = await createBillVerificationQr(db, 'mushahid', 'quotation', quotation._id);
+    const html = buildQuotationHtml(quotation, verification);
 
     const browser = await puppeteer.launch({ args: ['--no-sandbox', '--disable-setuid-sandbox'] });
 

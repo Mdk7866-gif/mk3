@@ -3,33 +3,22 @@
 import Link from 'next/link';
 import React, { useState } from 'react';
 import { ChevronDown } from 'lucide-react';
+import { billIssuers, issuerLabels } from '@/lib/bill-issuers';
 
 const Navbar = () => {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [activeDropdown, setActiveDropdown] = useState<string | null>(null);
 
-  const navItems = [
-    {
-      name: 'Mustak',
-      dropdown: [
-        { label: 'Invoice', href: '/mustak/invoice' },
-        { label: 'GST', href: '/mustak/gst' },
-        { label: 'Quotation', href: '/mustak/quotation' },
-        { label: 'Quotation (Discount)', href: '/mustak/quotationdiscountrate' },
-        { label: 'Proforma Invoice', href: '/mustak/proformainvoice' },
-      ],
-    },
-    {
-      name: 'Mushahid',
-      dropdown: [
-        { label: 'Invoice', href: '/mushahid/invoice' },
-        { label: 'GST', href: '/mushahid/gst' },
-        { label: 'Quotation', href: '/mushahid/quotation' },
-        { label: 'Quotation (Discount)', href: '/mushahid/quotationdiscountrate' },
-        { label: 'Proforma Invoice', href: '/mushahid/proformainvoice' },
-      ],
-    },
-  ];
+  const navItems = billIssuers.map((issuer) => ({
+    name: issuerLabels[issuer],
+    dropdown: [
+      { label: 'Invoice', href: `/${issuer}/invoice` },
+      { label: 'GST', href: `/${issuer}/gst` },
+      { label: 'Quotation', href: `/${issuer}/quotation` },
+      { label: 'Quotation (Discount)', href: `/${issuer}/quotationdiscountrate` },
+      { label: 'Proforma Invoice', href: `/${issuer}/proformainvoice` },
+    ],
+  }));
 
   return (
     <nav className="bg-gray-900 text-white shadow-md">

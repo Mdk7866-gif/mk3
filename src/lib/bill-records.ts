@@ -1,10 +1,11 @@
 import { type Collection, type Db, type Document, type Filter, MongoServerError, ObjectId } from 'mongodb';
 import { NextResponse, type NextRequest } from 'next/server';
+import type { Issuer } from './bill-issuers';
 
 export const activeBill = { deletedAt: { $exists: false } };
 export const billKinds = ['invoice', 'proformainvoice', 'gst', 'quotation', 'quotationdiscountrate'] as const;
 export type BillKind = (typeof billKinds)[number];
-export type Issuer = 'mustak' | 'mushahid';
+export type { Issuer } from './bill-issuers';
 
 export function billCollection(issuer: Issuer, kind: BillKind) {
   return issuer + (kind === 'proformainvoice' ? 'invoice' : kind);

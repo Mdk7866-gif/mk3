@@ -1,6 +1,5 @@
 // src/app/api/mushahidsavequotationdiscountrate/route.ts
 import { NextRequest, NextResponse } from 'next/server';
-import QRCode from 'qrcode';
 import clientPromise from '@/lib/mongodb';
 import { nextBillNumber, updateBill } from '@/lib/bill-records';
 import { billSessionRequired } from '@/lib/bill-session';
@@ -86,16 +85,11 @@ async function saveBill(req: NextRequest) {
 
     const year = body.date.split('/')[2];
     const quotationNumber = await nextBillNumber(db, collectionName, 'MQTDR', year);
-    const baseUrl = process.env.WEBSITE_DEPLOYEMENT || 'http://localhost:3000';
-    const qrCode = await QRCode.toDataURL(
-      `\${baseUrl}/verifyqrcodefrontendmushahid?invoiceNumber=\${quotationNumber}&type=quotationdiscountrate`,
-    );
     const result = await collection.insertOne({
       ...fields,
       invoiceNumber: quotationNumber,
       issuer: 'mushahid',
       documentType: 'quotationdiscountrate',
-      qrCode,
       createdAt: new Date(),
     });
 

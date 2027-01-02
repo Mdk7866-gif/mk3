@@ -1,9 +1,9 @@
 'use client';
 
 import { useMemo, useEffect, useState } from 'react';
-import { useSearchParams } from 'next/navigation';
+import type { Issuer } from '@/lib/bill-issuers';
 
-type DocumentType = 'gst' | 'invoice' | 'quotation' | 'quotationdiscountrate' | undefined;
+type DocumentType = 'gst' | 'invoice' | 'proformainvoice' | 'quotation' | 'quotationdiscountrate' | undefined;
 
 interface InvoiceItem {
   no: number;
@@ -40,13 +40,11 @@ interface InvoiceData {
   totalAmountAfterTax?: number;
   totalAmount?: number;
   amountInWords?: string;
-  pdfLink?: string;
-  qrCode?: string;
   createdAt?: string;
 }
 
 interface VerifyInvoicePageProps {
-  issuer: 'mushahid' | 'mustak';
+  issuer: Issuer;
   title?: string;
 }
 
@@ -66,6 +64,8 @@ const humanizeDocumentType = (type?: DocumentType) => {
       return 'GST Invoice';
     case 'invoice':
       return 'Invoice';
+    case 'proformainvoice':
+      return 'Proforma Invoice';
     case 'quotation':
       return 'Quotation';
     case 'quotationdiscountrate':
@@ -76,47 +76,58 @@ const humanizeDocumentType = (type?: DocumentType) => {
 };
 
 export default function VerifyInvoicePage({ issuer, title }: VerifyInvoicePageProps) {
-  const searchParams = useSearchParams();
-  const invoiceNumber = searchParams.get('invoiceNumber');
-  const documentTypeParam = searchParams.get('type') || undefined;
-
   const [data, setData] = useState<InvoiceData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
   useEffect(() => {
-    if (!invoiceNumber) {
-      setError('❌ No invoice number provided in URL');
-      setLoading(false);
-      return;
-    }
-    fetchData(invoiceNumber);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [invoiceNumber, documentTypeParam, issuer]);
+    let request: AbortController | undefined;
 
-  const fetchData = async (invoiceNo: string) => {
-    setLoading(true);
-    try {
-      const query = new URLSearchParams({ invoiceNumber: invoiceNo, issuer });
-      if (documentTypeParam) {
-        query.append('type', documentTypeParam);
-      }
-      const res = await fetch(`/api/verifyqrcode?${query.toString()}`, { cache: 'no-store' });
-      if (!res.ok) {
-        throw new Error(await res.text());
-      }
-      const json = await res.json();
-      setData(json);
+    async function verifyLink() {
+      request?.abort();
+      const controller = new AbortController();
+      request = controller;
+      const params = new URLSearchParams(window.location.hash.slice(1));
+      const id = params.get('id');
+      const type = params.get('type');
+      const token = params.get('token');
+
+      setData(null);
       setError('');
-    } catch (err) {
-      console.error(err);
-      setError('❌ Failed to fetch invoice data');
-    } finally {
-      setLoading(false);
-    }
-  };
+      if (!id || !type || !token) {
+        setError('This verification link is outdated or incomplete. Ask the issuer for a fresh PDF.');
+        setLoading(false);
+        return;
+      }
 
-  // ✅ Memoize items so the reference is stable
+      setLoading(true);
+      try {
+        const response = await fetch('/api/verifyqrcode', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ issuer, id, type, token }),
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+        const result = await response.json();
+        if (controller.signal.aborted) return;
+        if (response.ok) setData(result);
+        else setError(result.message);
+      } catch {
+        if (!controller.signal.aborted) setError('Verification is temporarily unavailable.');
+      } finally {
+        if (!controller.signal.aborted) setLoading(false);
+      }
+    }
+
+    void verifyLink();
+    window.addEventListener('hashchange', verifyLink);
+    return () => {
+      request?.abort();
+      window.removeEventListener('hashchange', verifyLink);
+    };
+  }, [issuer]);
+
   const items = useMemo<InvoiceItem[]>(() => {
     return data?.items ?? [];
   }, [data?.items]);
@@ -211,16 +222,6 @@ export default function VerifyInvoicePage({ issuer, title }: VerifyInvoicePagePr
                 <b>Created At:</b>{' '}
                 {new Date(data.createdAt).toLocaleString()}
               </p>
-            )}
-            {data.pdfLink && (
-              <a
-                href={data.pdfLink}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-blue-600 underline mt-1 inline-block"
-              >
-                View PDF
-              </a>
             )}
           </div>
         </div>

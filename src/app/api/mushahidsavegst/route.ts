@@ -1,5 +1,4 @@
 import { NextRequest, NextResponse } from 'next/server';
-import QRCode from 'qrcode';
 import clientPromise from '@/lib/mongodb';
 import { nextBillNumber, updateBill } from '@/lib/bill-records';
 import { billSessionRequired } from '@/lib/bill-session';
@@ -127,16 +126,11 @@ async function saveBill(req: NextRequest) {
 
     const year = body.date.split('/')[2];
     const invoiceNumber = await nextBillNumber(db, collectionName, 'INV', year);
-    const baseUrl = process.env.WEBSITE_DEPLOYEMENT || 'http://localhost:3000';
-    const qrCode = await QRCode.toDataURL(
-      `\${baseUrl}/verifyqrcodefrontendmushahid?invoiceNumber=\${invoiceNumber}&type=gst`,
-    );
     const result = await collection.insertOne({
       ...fields,
       invoiceNumber,
       issuer: 'mushahid',
       documentType: 'gst',
-      qrCode,
       createdAt: new Date(),
     });
 

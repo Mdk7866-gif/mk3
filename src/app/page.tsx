@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import MushahidTotalEarning from '@/components/Homepagecardstotalearning/MushahidTotalEarning';
 import MustakTotalEarning from '@/components/Homepagecardstotalearning/MustakTotalEarning';
+import IssuerTotalEarning from '@/components/Homepagecardstotalearning/IssuerTotalEarning';
 import PasswordProtectedServer from '@/components/PasswordProtectedServer';
 
 function HomePageContent() {
@@ -58,9 +59,10 @@ function HomePageContent() {
             </p>
           </div>
 
-          <div className="mt-10 grid gap-6 md:grid-cols-2 lg:gap-8 justify-items-center">
-             <MustakTotalEarning />
+          <div className="mt-10 grid gap-6 md:grid-cols-2 lg:grid-cols-3 lg:gap-8 justify-items-center">
+            <MustakTotalEarning />
             <MushahidTotalEarning />
+            <IssuerTotalEarning issuer="mujahid" />
           </div>
         </div>
       </section>
